@@ -15,6 +15,21 @@ import {
 
 const INDEX_KEY = "ricocraft.projects.index";
 const bundleKey = (projectId: string) => `ricocraft.bundle.${projectId}`;
+const blobKey = (name: string) => `ricocraft.blob.${name}`;
+
+interface BlobRecord {
+  mime: string;
+  data: string; // base64
+}
+
+function trySetBlob(name: string, record: BlobRecord): boolean {
+  try {
+    localStorage.setItem(blobKey(name), JSON.stringify(record));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function uid(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -70,7 +85,16 @@ export const localStore = {
       visible: true,
       kind: "drawing" as const,
     }));
-    const bundle: Bundle = { project, scene, layers, strokes: [] };
+    const bundle: Bundle = {
+      project,
+      scene,
+      layers,
+      strokes: [],
+      audioTracks: [],
+      visemeTimelines: [],
+      rigs: [],
+      exports: [],
+    };
     const index = await this.listProjects();
     writeJSON(INDEX_KEY, [project, ...index]);
     writeJSON(bundleKey(project.id), bundle);
@@ -96,6 +120,21 @@ export const localStore = {
     localStorage.removeItem(bundleKey(projectId));
     const index = await this.listProjects();
     writeJSON(INDEX_KEY, index.filter((p) => p.id !== projectId));
+  },
+
+  /** audio / export blobs; drops silently when localStorage is full */
+  async saveBlob(name: string, record: BlobRecord): Promise<void> {
+    if (!trySetBlob(name, record)) {
+      console.warn("local blob store full, keeping in-memory only", name);
+    }
+  },
+
+  async getBlob(name: string): Promise<BlobRecord | null> {
+    return readJSON<BlobRecord | null>(blobKey(name), null);
+  },
+
+  async deleteBlob(name: string): Promise<void> {
+    localStorage.removeItem(blobKey(name));
   },
 };
 

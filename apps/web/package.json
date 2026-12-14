@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.47.0",
+    "gifenc": "^1.0.3",
+    "jszip": "^3.10.2",
     "next": "^16.0.0",
     "pixi.js": "^8.6.0",
     "react": "^19.0.0",

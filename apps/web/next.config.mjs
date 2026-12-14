@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  eslint: { ignoreDuringBuilds: true },
+  outputFileTracingIncludes: {
+    "/api/**/*": [],
+  },
 };
 
 export default nextConfig;

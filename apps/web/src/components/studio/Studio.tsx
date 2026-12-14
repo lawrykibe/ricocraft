@@ -1,12 +1,15 @@
 "use client";
-// Phase 1 studio slice: draw, layers, frames, onion skin, playback,
-// persistence via the store adapter (Supabase when migrated, else local).
+// RicoCraft studio: draw (Phase 1), voice + lip sync (Phase 2), MCP-driven
+// state (Phase 3) and export (Phase 4). Persistence goes through /api/store
+// (Supabase when migrated, else the server-side sandbox store).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { CanvasEngine } from "./CanvasEngine";
 import Toolbar from "./Toolbar";
 import LayersPanel from "./LayersPanel";
 import FramesBar from "./FramesBar";
+import AudioPanel from "./AudioPanel";
+import ExportPanel from "./ExportPanel";
 import {
   detectMode,
   downgradeToLocal,
@@ -17,13 +20,16 @@ import {
   StoreMode,
 } from "@/lib/store";
 import { localStore } from "@/lib/local-store";
-import { Bundle, Layer, Stroke, StrokeStyle, StrokeTool } from "@/lib/types";
+import { Bundle, Layer, Stroke, StrokeStyle, StrokeTool, VisemeCue } from "@/lib/types";
+import { activeVisemeAt, frameToSeconds } from "@/lib/domain";
+import { cuesForRig } from "@/lib/render-frame";
 
 type UndoOp =
   | { kind: "add"; ids: string[] }
   | { kind: "clear"; strokes: Stroke[] };
 
 type SaveState = "idle" | "saving" | "saved" | "error";
+type Tab = "draw" | "audio" | "export";
 
 export default function Studio({ projectId }: { projectId: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -31,12 +37,14 @@ export default function Studio({ projectId }: { projectId: string }) {
   const undoRef = useRef<UndoOp[]>([]);
   const bundleRef = useRef<Bundle | null>(null);
   const storeRef = useRef<Store | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   const [bundle, setBundle] = useState<Bundle | null>(null);
   const [mode, setMode] = useState<StoreMode>("unknown");
   const [fatal, setFatal] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [save, setSave] = useState<SaveState>("idle");
+  const [tab, setTab] = useState<Tab>("draw");
 
   const [tool, setTool] = useState<StrokeTool>("brush");
   const [style, setStyle] = useState<StrokeStyle>({
@@ -72,7 +80,7 @@ export default function Studio({ projectId }: { projectId: string }) {
           storeRef.current = getStore("local");
           setMode("local");
           setBanner(
-            "Cloud database unavailable - switched to local browser save.",
+            "Server store unavailable - switched to local browser save.",
           );
           try {
             await fn();
@@ -90,6 +98,16 @@ export default function Studio({ projectId }: { projectId: string }) {
   );
 
   // ---- initial load ------------------------------------------------------
+  const refreshBundle = useCallback(async () => {
+    const store = storeRef.current;
+    if (!store) return;
+    const loaded = await store.getBundle(projectId).catch(() => null);
+    if (loaded) {
+      bundleRef.current = loaded;
+      setBundle(loaded);
+    }
+  }, [projectId]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -108,9 +126,13 @@ export default function Studio({ projectId }: { projectId: string }) {
       setBundle(loaded);
       const top = [...loaded.layers].sort((a, b) => b.zIndex - a.zIndex)[0];
       if (top) setActiveLayerId(top.id);
-      if (m === "local") {
+      if (m === "sandbox") {
         setBanner(
-          "Supabase tables are not created yet, so this project saves to your browser. Run supabase/migrations/0001_init.sql in the Supabase SQL editor to enable cloud save.",
+          "Demo mode: data saves on the server (sandbox store), shared with MCP agents. Run supabase/migrations/0001_init.sql to enable per-user cloud save.",
+        );
+      } else if (m === "local") {
+        setBanner(
+          "Offline mode: saving to this browser. Run supabase/migrations/0001_init.sql for cloud save.",
         );
       }
     })();
@@ -120,8 +142,6 @@ export default function Studio({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   // ---- engine lifecycle --------------------------------------------------
-  // The canvas host only exists once the bundle has loaded, so engine creation
-  // is keyed on bundle availability (ref attaches during that same commit).
   const hasBundle = bundle !== null;
   useEffect(() => {
     if (!hasBundle) return;
@@ -137,9 +157,15 @@ export default function Studio({ projectId }: { projectId: string }) {
       engineRef.current = engine;
       const b = bundleRef.current;
       if (b) {
-        engine.setScene(b.strokes, b.layers, b.project.settings.hold);
+        engine.setScene(
+          b.strokes,
+          b.layers,
+          b.project.settings.hold,
+          b.project.settings.fps,
+        );
         engine.setCurrentFrame(live.current.currentFrame);
         engine.setOnion(live.current.onion && !live.current.playing);
+        engine.setRigs(b.rigs, cuesForRig(b.visemeTimelines, b.rigs[0]?.id ?? null));
       }
       window.addEventListener("resize", onResize);
     })();
@@ -151,15 +177,29 @@ export default function Studio({ projectId }: { projectId: string }) {
     };
   }, [hasBundle]);
 
-  // sync engine scene
+  // viseme cues for the first rig (the mouth-swap driver)
+  const rigCues: VisemeCue[] = useMemo(() => {
+    if (!bundle) return [];
+    return cuesForRig(bundle.visemeTimelines, bundle.rigs[0]?.id ?? null);
+  }, [bundle]);
+
+  // sync engine scene + media
   useEffect(() => {
     const e = engineRef.current;
     if (e && bundle) {
-      e.setScene(bundle.strokes, bundle.layers, bundle.project.settings.hold);
+      e.setScene(
+        bundle.strokes,
+        bundle.layers,
+        bundle.project.settings.hold,
+        bundle.project.settings.fps,
+      );
+      e.setRigs(bundle.rigs, rigCues);
+      const t = audioElRef.current?.currentTime;
+      e.setMediaTime(playing && t !== undefined ? t : null);
       e.setCurrentFrame(currentFrame);
       e.setOnion(onion && !playing);
     }
-  }, [bundle, currentFrame, onion, playing]);
+  }, [bundle, currentFrame, onion, playing, rigCues]);
 
   // ---- playback ----------------------------------------------------------
   useEffect(() => {
@@ -171,6 +211,39 @@ export default function Studio({ projectId }: { projectId: string }) {
     }, stepMs);
     return () => clearInterval(t);
   }, [playing, bundle]);
+
+  // audio start/stop with playback
+  const track = bundle?.audioTracks[0] ?? null;
+  useEffect(() => {
+    if (!playing || !track || !storeRef.current || !bundle) {
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current = null;
+      }
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { dataBase64, mime } = await storeRef.current!.getAudio(
+          projectId,
+          track.id,
+        );
+        if (cancelled) return;
+        const bytes = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
+        const el = new Audio(URL.createObjectURL(new Blob([bytes], { type: mime })));
+        el.currentTime = 0;
+        await el.play().catch(() => undefined);
+        audioElRef.current = el;
+      } catch {
+        /* audio preview is best-effort */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, track?.id]);
 
   // ---- keyboard ----------------------------------------------------------
   useEffect(() => {
@@ -229,7 +302,6 @@ export default function Studio({ projectId }: { projectId: string }) {
       draft.style,
       draft.points,
     );
-    // optimistic local echo, then canonical replace
     const tempId = s.id;
     const b = bundleRef.current;
     b.strokes.push(s);
@@ -260,6 +332,24 @@ export default function Studio({ projectId }: { projectId: string }) {
         const restored = await storeRef.current!.addStrokes(b.project.id, op.strokes);
         b.strokes.push(...restored);
       }
+      bundleRef.current = b;
+      setBundle({ ...b });
+    });
+  };
+
+  // ---- character rig -----------------------------------------------------
+  const addCharacter = () => {
+    const b = bundleRef.current;
+    const st = live.current;
+    if (!b || !storeRef.current) return;
+    void run("addCharacter", async () => {
+      const rig = await storeRef.current!.createRig(
+        b.project.id,
+        b.scene.id,
+        st.activeLayerId ?? b.layers[0]?.id ?? "",
+        { x: 0.5, y: 0.45, scale: 1 },
+      );
+      b.rigs.push(rig);
       bundleRef.current = b;
       setBundle({ ...b });
     });
@@ -404,6 +494,7 @@ export default function Studio({ projectId }: { projectId: string }) {
     b.project.settings.fps = fps;
     bundleRef.current = b;
     setBundle({ ...b });
+    void storeRef.current?.updateProject(b.project.id, { settings: b.project.settings });
   };
 
   const setHold = (hold: number) => {
@@ -412,6 +503,7 @@ export default function Studio({ projectId }: { projectId: string }) {
     b.project.settings.hold = Math.min(3, Math.max(1, hold));
     bundleRef.current = b;
     setBundle({ ...b });
+    void storeRef.current?.updateProject(b.project.id, { settings: b.project.settings });
   };
 
   const renameProject = (title: string) => {
@@ -420,27 +512,41 @@ export default function Studio({ projectId }: { projectId: string }) {
     b.project.title = title.slice(0, 120);
     bundleRef.current = b;
     setBundle({ ...b });
-    void localModeTitleFix(b.project.id, title);
   };
 
-  // title persistence: local bundles save whole bundle; supabase uses RPC op
-  async function localModeTitleFix(projectId: string, title: string) {
-    const store = storeRef.current;
-    if (!store) return;
-    if (store.mode() === "local") {
-      const b = await localStore.getBundle(projectId);
-      if (b) {
-        b.project.title = title.slice(0, 120);
-        await localStore.saveBundle(b);
+  // title commit on blur / debounce
+  useEffect(() => {
+    if (!bundle) return;
+    const id = setTimeout(() => {
+      const b = bundleRef.current;
+      if (!b || !storeRef.current) return;
+      if (storeRef.current.mode() === "local") {
+        void (async () => {
+          const lb = await localStore.getBundle(b.project.id);
+          if (lb) {
+            lb.project.title = b.project.title;
+            await localStore.saveBundle(lb);
+          }
+        })();
+      } else {
+        void storeRef.current
+          ?.updateProject(b.project.id, { title: b.project.title })
+          .catch(() => undefined);
       }
-    }
-    // Supabase title persistence arrives with the P1 polish batch.
-  }
+    }, 600);
+    return () => clearTimeout(id);
+  }, [bundle?.project.title]);
 
   const visibleLayers = useMemo(
     () => bundle?.layers.filter((l) => l.visible) ?? [],
     [bundle],
   );
+
+  // playhead viseme badge
+  const playheadSec = bundle
+    ? frameToSeconds(currentFrame, bundle.project.settings.fps, bundle.project.settings.hold)
+    : 0;
+  const liveViseme = rigCues.length ? activeVisemeAt(rigCues, playheadSec) : null;
 
   // ---- render ------------------------------------------------------------
   if (fatal === "not-found") {
@@ -466,6 +572,9 @@ export default function Studio({ projectId }: { projectId: string }) {
   const activeLayerVisible =
     bundle.layers.find((l) => l.id === activeLayerId)?.visible ?? false;
 
+  const modeBadge =
+    mode === "supabase" ? "cloud" : mode === "sandbox" ? "demo" : mode === "local" ? "local" : "...";
+
   return (
     <div className="studio-root">
       <header className="topbar">
@@ -483,10 +592,12 @@ export default function Studio({ projectId }: { projectId: string }) {
           title={
             mode === "supabase"
               ? "Saving to Supabase"
-              : "Saving to this browser (local mode)"
+              : mode === "sandbox"
+                ? "Demo store on the server - shared with MCP agents"
+                : "Saving to this browser (local mode)"
           }
         >
-          {mode === "supabase" ? "cloud" : mode === "local" ? "local" : "..."}
+          {modeBadge}
         </span>
         <span className={"save-pill " + save}>
           {save === "saving"
@@ -497,6 +608,7 @@ export default function Studio({ projectId }: { projectId: string }) {
                 ? "Save failed"
                 : ""}
         </span>
+        {liveViseme && <span className="badge viseme">mouth {liveViseme}</span>}
       </header>
 
       {banner && (
@@ -506,9 +618,9 @@ export default function Studio({ projectId }: { projectId: string }) {
             className="btn small"
             onClick={async () => {
               const m = await detectMode(true);
-              if (m === "supabase") {
-                setMode("supabase");
-                storeRef.current = getStore("supabase");
+              setMode(m);
+              storeRef.current = getStore(m);
+              if (m !== "local") {
                 setBanner(null);
                 window.location.reload();
               } else {
@@ -525,18 +637,61 @@ export default function Studio({ projectId }: { projectId: string }) {
       )}
 
       <div className="studio-main">
-        <Toolbar
-          tool={tool}
-          style={style}
-          onion={onion}
-          canUndo={undoRef.current.length > 0}
-          activeLayerVisible={activeLayerVisible}
-          onTool={setTool}
-          onStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
-          onOnion={setOnion}
-          onUndo={doUndo}
-          onClearFrame={clearFrame}
-        />
+        <div className="side-col">
+          <div className="tab-row">
+            <button
+              className={"tab-btn" + (tab === "draw" ? " active" : "")}
+              onClick={() => setTab("draw")}
+            >
+              Draw
+            </button>
+            <button
+              className={"tab-btn" + (tab === "audio" ? " active" : "")}
+              onClick={() => setTab("audio")}
+            >
+              Voice
+            </button>
+            <button
+              className={"tab-btn" + (tab === "export" ? " active" : "")}
+              onClick={() => setTab("export")}
+            >
+              Export
+            </button>
+          </div>
+          {tab === "draw" && (
+            <Toolbar
+              tool={tool}
+              style={style}
+              onion={onion}
+              canUndo={undoRef.current.length > 0}
+              activeLayerVisible={activeLayerVisible}
+              hasRig={bundle.rigs.length > 0}
+              onTool={setTool}
+              onStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
+              onOnion={setOnion}
+              onUndo={doUndo}
+              onClearFrame={clearFrame}
+              onAddCharacter={addCharacter}
+            />
+          )}
+          {tab === "audio" && (
+            <AudioPanel
+              bundle={bundle}
+              store={storeRef.current!}
+              projectId={projectId}
+              currentFrame={currentFrame}
+              onRefresh={refreshBundle}
+            />
+          )}
+          {tab === "export" && (
+            <ExportPanel
+              bundle={bundle}
+              store={storeRef.current!}
+              projectId={projectId}
+              onRefresh={refreshBundle}
+            />
+          )}
+        </div>
 
         <div
           className="canvas-wrap"

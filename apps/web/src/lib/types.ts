@@ -56,11 +56,77 @@ export interface Stroke {
   points: Pt[];
 }
 
+// ---- Phase 2: audio + lip sync -------------------------------------------
+
+export type AudioKind = "voice" | "music" | "sfx";
+
+export interface AudioTrack {
+  id: string;
+  sceneId: string;
+  name: string;
+  kind: AudioKind;
+  storagePath: string;
+  offsetSeconds: number;
+  gain: number;
+  duration: number;
+  peaks: number[] | null; // ~10ms amplitude buckets, 0..1
+  createdAt: string;
+}
+
+/** Rhubarb-style visemes (Book Appendix B). */
+export type Viseme = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "X";
+
+export interface VisemeCue {
+  start: number; // seconds, relative to track start (before offset)
+  end: number;
+  value: Viseme;
+}
+
+export interface VisemeTimeline {
+  id: string;
+  trackId: string;
+  rigId: string | null;
+  generator: string; // e.g. "ricocraft-energy-v1", "manual"
+  cues: VisemeCue[];
+  frozen: boolean;
+}
+
+export interface Rig {
+  id: string;
+  sceneId: string;
+  layerId: string;
+  preset: string;
+  /** { A: Stroke[], ... X: Stroke[], BODY: Stroke[] } - body renders every frame */
+  mouths: Record<string, Stroke[]>;
+  anchor: { x: number; y: number; scale: number };
+}
+
+// ---- Phase 4: export -------------------------------------------------------
+
+export type ExportFormat = "mp4" | "webm" | "gif" | "png_seq";
+
+export interface ExportJob {
+  id: string;
+  sceneId: string;
+  format: ExportFormat;
+  status: "queued" | "running" | "done" | "error";
+  progress: number; // 0..100
+  fps: number;
+  scale: number;
+  resultPath: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
 export interface Bundle {
   project: Project;
   scene: Scene;
   layers: Layer[];
   strokes: Stroke[];
+  audioTracks: AudioTrack[];
+  visemeTimelines: VisemeTimeline[];
+  rigs: Rig[];
+  exports: ExportJob[];
 }
 
 export const DEFAULT_SETTINGS: ProjectSettings = {
@@ -71,3 +137,5 @@ export const DEFAULT_SETTINGS: ProjectSettings = {
 };
 
 export const DEFAULT_FRAME_COUNT = 48;
+
+export const VISEME_ORDER: Viseme[] = ["A", "B", "C", "D", "E", "F", "G", "H", "X"];

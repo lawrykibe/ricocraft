@@ -20,11 +20,13 @@ export interface ToolbarProps {
   onion: boolean;
   canUndo: boolean;
   activeLayerVisible: boolean;
+  hasRig: boolean;
   onTool: (t: StrokeTool) => void;
   onStyle: (patch: Partial<StrokeStyle>) => void;
   onOnion: (v: boolean) => void;
   onUndo: () => void;
   onClearFrame: () => void;
+  onAddCharacter: () => void;
 }
 
 export default function Toolbar(props: ToolbarProps) {
@@ -91,6 +93,16 @@ export default function Toolbar(props: ToolbarProps) {
         <input type="checkbox" checked={props.onion} onChange={(e) => props.onOnion(e.target.checked)} />
         Onion skin
       </label>
+
+      <div className="panel-title">Characters</div>
+      <button className="btn wide" onClick={props.onAddCharacter} disabled={!props.activeLayerVisible}>
+        Add rico puppet
+      </button>
+      <div className="hint">
+        {props.hasRig
+          ? "Puppet ready - generate a Voice timeline to animate its mouth."
+          : "Stamps a character with 9 mouth shapes (A-H/X) for lip sync."}
+      </div>
 
       <div className="toolbar-actions">
         <button className="btn" disabled={!props.canUndo} onClick={props.onUndo}>

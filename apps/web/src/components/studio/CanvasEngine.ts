@@ -3,7 +3,8 @@
 // The engine renders current-frame strokes per layer, optional red/green
 // onion skins (+/- hold frames), and a live draft while the user draws.
 import { Application, Container, Graphics } from "pixi.js";
-import { Layer, Pt, Stroke, StrokeTool, StrokeStyle } from "@/lib/types";
+import { Layer, Pt, Rig, Stroke, StrokeTool, StrokeStyle, VisemeCue } from "@/lib/types";
+import { activeVisemeAt } from "@/lib/domain";
 
 export const WORLD_W = 1920;
 export const WORLD_H = 1080;
@@ -24,9 +25,13 @@ export class CanvasEngine {
   private draft = new Graphics();
   private strokes: Stroke[] = [];
   private layers: Layer[] = [];
+  private rigs: Rig[] = [];
+  private visemeCues: VisemeCue[] = [];
+  private mediaTime: number | null = null; // playback time for lip sync
   private currentFrame = 0;
   private onion = false;
   private hold = 2;
+  private fps = 24;
   private drawing: { tool: StrokeTool; style: StrokeStyle; points: Pt[] } | null =
     null;
 
@@ -76,10 +81,11 @@ export class CanvasEngine {
       .stroke({ width: 2, color: "#39404d", alignment: 0 });
   }
 
-  setScene(strokes: Stroke[], layers: Layer[], hold: number): void {
+  setScene(strokes: Stroke[], layers: Layer[], hold: number, fps = 24): void {
     this.strokes = strokes;
     this.layers = layers;
     this.hold = hold;
+    this.fps = Math.max(1, fps);
     this.syncLayerGraphics();
     this.redraw();
   }
@@ -96,6 +102,19 @@ export class CanvasEngine {
       this.onion = on;
       this.redraw();
     }
+  }
+
+  /** Phase 2: rigs (mouth-swap puppets) + the viseme cue list that drives them */
+  setRigs(rigs: Rig[], cues: VisemeCue[]): void {
+    this.rigs = rigs;
+    this.visemeCues = cues;
+    this.redraw();
+  }
+
+  /** playback clock used for viseme lookup; null = use current frame time */
+  setMediaTime(t: number | null): void {
+    this.mediaTime = t;
+    this.redraw();
   }
 
   private syncLayerGraphics(): void {
@@ -137,6 +156,22 @@ export class CanvasEngine {
     this.redrawOnion(this.onionNext, this.currentFrame + Math.max(1, this.hold), "#51cf66", visible);
     this.onionPrev.alpha = this.onion ? 0.28 : 0;
     this.onionNext.alpha = this.onion ? 0.28 : 0;
+    this.redrawRigs(visible);
+  }
+
+  private redrawRigs(visible: Set<string>): void {
+    if (!this.rigs.length) return;
+    const t =
+      this.mediaTime ?? (this.currentFrame * this.hold) / this.fps;
+    for (const rig of this.rigs) {
+      const g = this.layerGfx.get(rig.layerId);
+      if (!g || !visible.has(rig.layerId)) continue;
+      const body = rig.mouths["BODY"] ?? [];
+      for (const s of body) this.drawStroke(g, s);
+      const v = activeVisemeAt(this.visemeCues, t) ?? "X";
+      const mouth = rig.mouths[v] ?? rig.mouths["X"] ?? [];
+      for (const s of mouth) this.drawStroke(g, s);
+    }
   }
 
   private redrawOnion(
@@ -211,7 +246,7 @@ export class CanvasEngine {
 
   // ---- live drawing -------------------------------------------------------
 
-  normFromEvent(e: PointerEvent): Pt {
+  normFromEvent(e: { clientX: number; clientY: number }): Pt {
     if (!this.app) return { x: 0, y: 0 };
     const rect = this.app.canvas.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * this.app.renderer.width;
