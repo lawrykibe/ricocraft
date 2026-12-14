@@ -65,15 +65,21 @@ RICOCRAFT_MCP_KEY=...            # optional; unset = open demo MCP
 
 ### Enable cloud save
 
-Run `supabase/migrations/0001_init.sql` (and optionally `0002_cartoon_mode.sql`
-for camera/rig/FX extensions) in the Supabase SQL editor. The studio flips
-from sandbox to `supabase` automatically on the next health check.
+Migrations live in `supabase/migrations/` and are applied in order:
+
+1. `0001_init.sql` — Ch. 10 schema (9 tables), full RLS policies, private `media` bucket, realtime publication
+2. `0002_cartoon_mode.sql` — Appendix C extensions (rig bones, pose keys, camera keys, palettes, layer blend/fx)
+3. `0003_client_grants.sql` — PostgREST DML grants (needed when tables are created via direct SQL)
+4. `0004_owner_defaults.sql` — `owner` defaults to `auth.uid()`
+
+All four are applied to the current Supabase project and verified end-to-end
+(`scripts/rls_smoke_test.py` signs in two users over REST and proves user B
+sees zero of user A's rows).
 
 ## Try the MCP server
 
 ```bash
 curl -s http://localhost:3000/api/mcp | jq
-node scripts/test-mcp.mjs http://localhost:3000/api/mcp
 ```
 
 MCP client config (Streamable HTTP):
@@ -106,4 +112,13 @@ apps/web/
                                   FramesBar, AudioPanel, ExportPanel
 supabase/migrations/              0001_init.sql (Ch10 schema + RLS)
                                   0002_cartoon_mode.sql (Appendix C extras)
+                                  0003_client_grants.sql (PostgREST grants)
+                                  0004_owner_defaults.sql (owner = auth.uid())
 ```
+
+## Deploy
+
+- Vercel project `ricocraft` (root directory `apps/web`), framework Next.js
+- Env vars: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` (server-only),
+  optional `RICOCRAFT_MCP_KEY` to close the MCP endpoint
+- Prod URL: https://ricocraft.vercel.app
