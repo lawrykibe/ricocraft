@@ -56,8 +56,9 @@ export default function Studio({ projectId }: { projectId: string }) {
     currentFrame,
     activeLayerId,
     playing,
+    onion,
   });
-  live.current = { tool, style, currentFrame, activeLayerId, playing };
+  live.current = { tool, style, currentFrame, activeLayerId, playing, onion };
 
   const run = useCallback(
     async (label: string, fn: () => Promise<void>) => {
@@ -119,19 +120,27 @@ export default function Studio({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   // ---- engine lifecycle --------------------------------------------------
+  // The canvas host only exists once the bundle has loaded, so engine creation
+  // is keyed on bundle availability (ref attaches during that same commit).
+  const hasBundle = bundle !== null;
   useEffect(() => {
-    let engine: CanvasEngine | null = null;
+    if (!hasBundle) return;
     let cancelled = false;
     const onResize = () => engineRef.current?.fit();
     (async () => {
       if (!hostRef.current) return;
-      engine = await CanvasEngine.create(hostRef.current);
+      const engine = await CanvasEngine.create(hostRef.current);
       if (cancelled) {
         engine.destroy();
         return;
       }
       engineRef.current = engine;
-      engine.setOnion(true);
+      const b = bundleRef.current;
+      if (b) {
+        engine.setScene(b.strokes, b.layers, b.project.settings.hold);
+        engine.setCurrentFrame(live.current.currentFrame);
+        engine.setOnion(live.current.onion && !live.current.playing);
+      }
       window.addEventListener("resize", onResize);
     })();
     return () => {
@@ -140,7 +149,7 @@ export default function Studio({ projectId }: { projectId: string }) {
       engineRef.current?.destroy();
       engineRef.current = null;
     };
-  }, []);
+  }, [hasBundle]);
 
   // sync engine scene
   useEffect(() => {
